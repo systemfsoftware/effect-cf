@@ -1,0 +1,16 @@
+# This repository is a fork. Upstream owns its package manifests and workflows and updates them itself, so
+# Dependabot here covers only the files this fork adds.
+version: 2
+updates:
+  - package-ecosystem: "nix"
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 2
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
