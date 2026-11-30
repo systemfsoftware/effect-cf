@@ -1,205 +1,74 @@
-# effect-cf
+# constitution
 
-Effect services for Cloudflare Workers and Durable Objects.
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-blue?style=flat-square)](LICENSE)
 
-- [effect-cf](packages/effect-cf): Worker and Durable Object entrypoints, typed bindings, and storage.
-- [effect-webtransport](packages/effect-webtransport): WebTransport sessions, streams, datagrams, and Effect Socket adapters.
+This repository holds an organization's shared coding standards and review
+policy. Every repository in the organization vendors it with `git subtree` so
+that engineers and review tools check changes against the same rules.
 
-For application tuning, see [runtime performance](docs/runtime-performance.md) and the [runtime benchmark example](examples/runtime-bench/README.md).
+Keeping these files in one place gives every project a common baseline for
+writing code, reviewing changes, building automated checks, and guiding coding
+agents.
 
-## Worker + Durable Object
+## What is here
 
-Save a document now and archive each revision to R2 in the background. The failure to handle is a restart between saving the document and arranging its delivery:
+| File                                       | Read it when                                                                                                                                               |
+| :----------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [CODING_STANDARDS.md](CODING_STANDARDS.md) | You plan, write, review, or propose a test for code in any organization repository. It holds the review criteria and leads with "Impossible states first". |
+| [REVIEW.md](REVIEW.md)                     | You review a change or respond to review findings. It defines the review policy, including the finding bar, severities, and evidence.                      |
+| [GRADERS.md](GRADERS.md)                   | You build or change an automated check, such as a lint rule, CI job, hook, threshold, or rubric.                                                           |
+| [WORKING.md](WORKING.md)                   | Always. It describes how agents work, and every repository imports it into its always-on `AGENTS.md` or `CLAUDE.md`.                                       |
+| [`docs/solutions/`](docs/solutions)        | You want to read the past problem behind a rule.                                                                                                           |
 
-```text
-save document → process stops → scheduling never runs
+These files follow the `CODING_STANDARDS.md` and `REVIEW.md` model from the
+[Compound Engineering plugin](https://github.com/EveryInc/compound-engineering-plugin).
+Both `ce-code-review` and Claude Code Review read them directly as review
+criteria and review policy.
+
+## How to adopt it
+
+1. Vendor this repository into your project at `repos/constitution/` using
+   `git subtree`.
+2. Add both shared files to your repository's root `REVIEW.md`, each on a line
+   of its own:
+
+   ```text
+   @repos/constitution/CODING_STANDARDS.md
+   @repos/constitution/REVIEW.md
+   ```
+
+3. Keep repository-specific rules in your own root `CODING_STANDARDS.md` and
+   `REVIEW.md`. If your repository has no rules of its own, symlink its root
+   `CODING_STANDARDS.md` to `repos/constitution/CODING_STANDARDS.md`.
+4. Route agents to the shared files from your repository's `AGENTS.md`. Point
+   them to `CODING_STANDARDS.md` and `REVIEW.md` under the trigger "you plan,
+   write, review or propose a test", and to `GRADERS.md` under "you build or
+   change a check". Do not `@`-import those files into an always-loaded file.
+5. Import `repos/constitution/WORKING.md` into your always-on `AGENTS.md` or
+   `CLAUDE.md` on a line of its own:
+
+   ```text
+   @repos/constitution/WORKING.md
+   ```
+
+> [!NOTE]
+> If a repository has its own root `CODING_STANDARDS.md`, it still receives the
+> organization's rules through the `REVIEW.md` include. Review tools locate
+> standards files by placement, so the vendored copy in `repos/constitution/`
+> otherwise governs only `repos/constitution/`.
+
+## Update the vendored copy
+
+Pull the latest rules into a repository that already vendors them:
+
+```bash
+git subtree pull --prefix repos/constitution https://github.com/systemfsoftware/constitution main --squash
 ```
 
-`alarms.transaction` commits the document and its delivery alarm together. Before commit, neither is saved; after commit, both survive a restart. Scheduling does not need to throw for this to matter.
+## Contributing
 
-Here is the Durable Object from the [runnable outbox example](examples/outbox/src/index.ts). The alarm's persisted payload is the outbox entry: it keeps the exact revision to deliver, even after the document changes again.
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-```ts
-import { DurableObject, DurableObjectAlarm, DurableObjectState, R2 } from '@systemfsoftware/effect-cf'
-import { DateTime, Effect, Schema } from 'effect'
+## License
 
-const Snapshot = Schema.Struct({ revision: Schema.Int, body: Schema.String })
-
-export class Documents extends DurableObject.Tag<Documents>()('Documents', {
-  save: DurableObject.method({ args: [Schema.String], success: Schema.String }),
-  read: DurableObject.method({ success: Schema.NullOr(Snapshot) }),
-}) {}
-
-export class Archive extends R2.Tag<Archive>()('Archive') {}
-
-class DocumentAlarms extends DurableObjectAlarm.Tag<DocumentAlarms>()('DocumentAlarms', {
-  archive: Schema.Struct({ key: Schema.String, body: Schema.String }),
-}) {}
-
-const DocumentLive = Documents.make(Archive.layer({ binding: 'ARCHIVE' }), {
-  rpc: {
-    save: Effect.fn('Documents.save')(function*(body) {
-      const state = yield* DurableObjectState.DurableObjectState
-      const alarms = yield* DocumentAlarms
-
-      return yield* alarms.transaction((tx) =>
-        Effect.gen(function*() {
-          const previous = yield* state.storage.get<typeof Snapshot.Type>('document')
-          const revision = (previous?.revision ?? 0) + 1
-          const name = state.id.name ?? state.id.toString()
-          const key = `${name}/${revision}.txt`
-          const now = yield* DateTime.now
-
-          // A restart cannot leave a saved revision with no delivery alarm.
-          yield* state.storage.put('document', { revision, body })
-          yield* tx.scheduleAlarm({
-            tag: 'archive',
-            id: key,
-            // The demo leaves time to stop Wrangler before delivery.
-            runAt: DateTime.add(now, { seconds: 30 }),
-            payload: { key, body },
-          })
-
-          return key
-        })
-      )
-    }),
-    read: Effect.fn('Documents.read')(function*() {
-      const state = yield* DurableObjectState.DurableObjectState
-
-      return (yield* state.storage.get<typeof Snapshot.Type>('document')) ?? null
-    }),
-  },
-  alarms: DocumentAlarms.handlers({
-    archive: Effect.fn('Documents.archive')(function*({ tag, id, payload }) {
-      const archive = yield* Archive
-      const alarms = yield* DocumentAlarms
-      const now = yield* DateTime.now
-
-      // Persist another wake BEFORE the external write, in case execution stops.
-      yield* alarms.scheduleAlarm({
-        tag,
-        id,
-        runAt: DateTime.add(now, { seconds: 30 }),
-        payload,
-      })
-
-      // Outside the transaction. Replays write the same key and exact content.
-      yield* archive.put(payload.key, payload.body)
-      yield* alarms.cancelAlarm({ tag, id })
-    }),
-  }),
-})
-
-export class DocumentDurableObject extends DocumentLive {}
-```
-
-Registering `DocumentAlarms.handlers(...)` on `Documents.make` provides the `DocumentAlarms` service. Scheduling and handling share the same schemas, including the transaction's `tx.scheduleAlarm`. Omitting the registration or a declared handler fails typechecking.
-
-The Worker routes `PUT /notes` and `GET /notes` through the typed `Documents` RPC binding. `GET /archive/notes/1.txt` reads R2. [Worker wiring](examples/outbox/src/index.ts) and [Wrangler bindings](examples/outbox/wrangler.jsonc) complete the application.
-
-R2 is outside the local transaction. Before uploading, the handler persists a recovery alarm. If it stops before recording success, another attempt writes the same key and content. After a successful upload, cancellation removes the pending entry and its wake. No permanent polling is needed when there is no work.
-
-Run locally, with emulated R2 and no Cloudflare account:
-
-```sh
-vp install
-vp run dev
-```
-
-In another terminal:
-
-```sh
-curl -X PUT http://localhost:8787/notes --data-binary 'First draft'
-curl http://localhost:8787/notes
-```
-
-Stop Wrangler before the 30-second delivery delay, then restart it with `vp run dev`. Once the deadline has passed, `curl http://localhost:8787/archive/notes/1.txt` returns `First draft` without another save request. The deliberate delay makes this recovery path easy to try; production can schedule the initial delivery immediately.
-
-This is at-least-once delivery, not a transaction across SQLite and R2. Repeated uploads preserve the object's content, but may produce repeated write events. Persistent storage or alarm failures still need operational recovery. See the [example notes](examples/outbox/README.md) for scope and retry behavior.
-
-## KV and R2
-
-Other bindings use the same service/layer pattern. Here, R2 stores a report and schema-checked KV maps its name to the object key:
-
-```ts
-import { Kv, R2 } from '@systemfsoftware/effect-cf'
-import { Effect, Layer, Schema } from 'effect'
-
-class ReportIndex extends Kv.Tag<ReportIndex>()('ReportIndex', {
-  key: Schema.String,
-  value: Schema.String,
-}) {}
-
-class Reports extends R2.Tag<Reports>()('Reports') {}
-
-export const ReportsLive = Layer.mergeAll(
-  ReportIndex.layer({ binding: 'REPORT_INDEX' }),
-  Reports.layer({ binding: 'REPORTS' }),
-)
-
-export const saveReport = Effect.fn('saveReport')(function*(name: string, csv: string) {
-  const reports = yield* Reports
-  const index = yield* ReportIndex
-  const key = `${name}.csv`
-
-  yield* reports.put(key, csv)
-  yield* index.put(name, key)
-})
-```
-
-Declare `REPORT_INDEX` as a KV namespace and `REPORTS` as an R2 bucket in Wrangler, then pass `ReportsLive` to `Worker.make` to call `saveReport` from a handler. These are separate writes, not a cross-service transaction. Binding operations expose typed errors in Effect's error channel.
-
-See the [package docs](packages/effect-cf) for installation, tracing, and more APIs, including D1, Queues, Workflows, and WebSockets.
-
-## effect-cf vs Alchemy
-
-[Alchemy](https://alchemy.run/) handles infrastructure and deployment. `effect-cf` goes deep on the runtime inside Workers and Durable Objects. Use them together: Alchemy provisions and deploys your application; `effect-cf` runs it.
-
-Alchemy also includes runtime support. These are the areas where `effect-cf` adds more:
-
-| Runtime concern                | Alchemy                                                                                                                                                                   | What effect-cf adds                                                                                                                                                              |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Native RPC boundaries          | [Inferred types without runtime validation](https://alchemy.run/cloudflare/apis/schemaless-rpc/#when-you-need-schemas); schema-validated RPC is also available over HTTP. | [Schema-checked arguments and results](packages/effect-cf/src/RpcDefinition.ts), serialization that preserves schema-defined values, and tagged validation errors on native RPC. |
-| Durable alarm jobs             | [Persistent named jobs](https://alchemy.run/cloudflare/compute/hibernatable-websockets/#schedule-a-future-broadcast-alarms) with application-managed handling.            | [Typed handlers, retry policies, acknowledgement after success, and atomic commits of application state and alarms](packages/effect-cf/src/DurableObjectAlarm.ts).               |
-| Restoring WebSocket state      | Persistent attachments; application code restores sessions.                                                                                                               | [Schema-validated session restoration](packages/effect-cf/src/DurableObjectWebSocket.ts) with explicit handling of invalid state.                                                |
-| RPC streams across hibernation | Typed RPC and WebSocket lifecycle hooks.                                                                                                                                  | [Idle connection recovery and opt-in stream resumption](packages/effect-cf/src/DurableObjectRpcWebSocket.ts) from application-provided checkpoints and replay logic.             |
-
-That runtime focus also covers:
-
-- **Resource lifetimes:** reuse application services, keep resources alive through Effect response streams, and scope background work separately.
-- **Cancellation and cleanup:** abort in-flight binding requests and wait for transaction rollback and workflow callback cleanup.
-- **Observability:** trace RPC calls across services and flush telemetry without changing handler results.
-
-The [outbox example](#worker--durable-object) demonstrates atomic state and alarm updates. Our [bundle checks](docs/bundle-analysis.md) also build `effect-cf` applications with Alchemy.
-
-## Development
-
-Use Vite+ 1.4.0 and Bun 1.4.0 with Node 24.11 or newer on the 24.x line. Run `vp upgrade` to update an existing global Vite+ installation. The root `packageManager` field selects Bun for local installs and CI.
-
-```sh
-vp install
-vp run check
-vp run dev
-```
-
-`check` builds the packages, checks formatting, lints, runs tests, and typechecks the packages and example. `dev` starts the document outbox locally.
-
-Package, example, and repository-script typechecks use `effect-tsrs diagnostics --type-check`: warnings remain visible without failing the command; TypeScript errors and configured Effect errors fail. [tsconfig.json](tsconfig.json) owns the Effect diagnostic policy and Cloudflare boundary exceptions. Declaration builds still use patched TypeScript-Go; prepare that compiler with `vp run patch:tsgo`.
-
-Use `vp run -r build` to build all workspaces. Package tests live under `packages/*/tests`.
-
-Vite+ supplies Vitest 5.0.5, matching the Effect test adapter and Cloudflare test plugin's supported versions.
-
-Every PR gets a [consumer bundle comparison](docs/bundle-analysis.md), with initial
-and deferred sizes, a PR comment, and downloadable module analysis. Run it locally
-with `vp run bundle:compare -- --base-dir /path/to/built/base-checkout`.
-
-Vite+ forwards Bun 1.4's native dependency-management commands:
-
-- Run `vp dedupe` after dependency updates to consolidate compatible versions in `bun.lock`, or `vp dedupe --check` to inspect without changing it.
-- Use `vp add <package> --filter <workspace> --save-catalog` to add a shared dependency through the root catalog without manually editing both manifests.
-
-Package source changes need a [changeset](.changeset). Create one with `vp run changeset`. Changesets and GitHub Actions handle releases.
-
-MIT. See [LICENSE](LICENSE).
+Apache 2.0. See [LICENSE](LICENSE).

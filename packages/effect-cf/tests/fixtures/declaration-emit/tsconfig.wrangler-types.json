@@ -1,9 +1,0 @@
-{
-  "extends": "./tsconfig.base.json",
-  "compilerOptions": {
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
-    "types": ["./worker-configuration.d.ts"]
-  },
-  "include": ["src/*.ts", "src/wrangler/runtime-worker.ts"]
-}
