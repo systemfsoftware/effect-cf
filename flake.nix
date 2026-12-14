@@ -41,7 +41,7 @@
       devShells = forEachSystem (pkgs: {
         default = pkgs.mkShell {
           packages = [
-            dprintOf pkgs
+            (dprintOf pkgs)
             pkgs.nodejs_26
             pkgs.pnpm_12
           ];
