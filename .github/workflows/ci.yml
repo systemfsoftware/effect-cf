@@ -26,6 +26,11 @@ jobs:
         with:
           node-version: 24
           save-store: "true"
+      - uses: cachix/install-nix-action@bb0495a1086c46893eee56f32fd192dfe4a15bb9
+      - name: Provide the locked dprint wrapper
+        run: |
+          nix build .#dprint --out-link .dprint-nix
+          echo "$PWD/.dprint-nix/bin" >> "$GITHUB_PATH"
       - run: pnpm run patch:tsgo
       - run: pnpm run format:check
       - run: pnpm run lint
