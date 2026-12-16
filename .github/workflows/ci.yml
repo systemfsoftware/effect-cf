@@ -18,6 +18,8 @@ jobs:
     name: lint
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      SANDBOX_DELEGATED: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -26,6 +28,11 @@ jobs:
         with:
           node-version: 24
           save-store: "true"
+      - uses: cachix/install-nix-action@bb0495a1086c46893eee56f32fd192dfe4a15bb9
+      - name: Provide the locked dprint wrapper
+        run: |
+          nix build .#dprint --out-link .dprint-nix
+          echo "$PWD/.dprint-nix/bin" >> "$GITHUB_PATH"
       - run: pnpm run patch:tsgo
       - run: pnpm run format:check
       - run: pnpm run lint
